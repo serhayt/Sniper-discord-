@@ -1,61 +1,96 @@
-// DİKKAT: Bu kod 2026'nın en hızlı ağ mantığıdır. 
-// Sadece eğitim amaçlıdır, hesabını tehlikeye atma!
-
 package main
 
 import (
 	"fmt"
 	"sync"
 	"time"
-	"github.com/valyala/fasthttp" // Standart kütüphaneden 10 kat daha hızlıdır
+
+	"github.com/valyala/fasthttp"
 )
 
-// URL'leri kontrol eden ana fonksiyon
-func checkVanity(url string, token string, client *fasthttp.Client) {
+// --- AYARLAR ---
+const (
+	MyToken   = "BURAYA_HESAP_TOKENINI_YAZ"
+	MyGuildID = "BURAYA_HEDEF_SUNUCU_ID_YAZ" // URL'nin çekileceği sunucu
+)
+
+// URL'yi hesaba katan "Vurucu" fonksiyon
+func claimVanity(url string, client *fasthttp.Client) {
 	req := fasthttp.AcquireRequest()
 	resp := fasthttp.AcquireResponse()
 	defer fasthttp.ReleaseRequest(req)
 	defer fasthttp.ReleaseResponse(resp)
 
-	// Discord API v10 Endpoint
-	req.SetRequestURI("https://discord.com/api/v10/invites/" + url)
-	req.Header.SetMethod("GET")
-	req.Header.Set("Authorization", token) // 2026'da buraya Browser Fingerprint eklenmeli
+	endpoint := fmt.Sprintf("https://discord.com/api/v10/guilds/%s/vanity-url", MyGuildID)
+	req.SetRequestURI(endpoint)
+	req.Header.SetMethod("PATCH")
+	req.Header.Set("Authorization", MyToken)
+	req.Header.SetContentType("application/json")
 
-	err := client.Do(req, resp)
-	if err != nil {
+	// JSON Gövdesi
+	body := fmt.Sprintf(`{"code": "%s"}`, url)
+	req.SetBodyString(body)
+
+	if err := client.Do(req, resp); err != nil {
+		fmt.Printf("[!] %s kapma hatası: %v\n", url, err)
 		return
 	}
 
-	// 404 Statusu = URL BOŞTA!
-	if resp.StatusCode() == 404 {
-		fmt.Printf("[!] BİNGO! %s URL ŞU AN BOŞTA! Kapma işlemi başlatılıyor...\n", url)
-		// Buraya 'Claimer' fonksiyonu bağlanır
+	if resp.StatusCode() == 200 {
+		fmt.Printf("\n[✅] BAŞARILI! URL KAPILDI: discord.gg/%s\n", url)
+	} else {
+		fmt.Printf("[❌] %s alınamadı. Hata Kodu: %d | Body: %s\n", url, resp.StatusCode(), resp.Body())
+	}
+}
+
+// URL'nin boşta olup olmadığını kontrol eden "Gözcü" fonksiyon
+func worker(url string, client *fasthttp.Client, wg *sync.WaitGroup) {
+	defer wg.Done()
+
+	for {
+		req := fasthttp.AcquireRequest()
+		resp := fasthttp.AcquireResponse()
+		
+		req.SetRequestURI("https://discord.com/api/v10/invites/" + url)
+		req.Header.SetMethod("GET")
+		req.Header.Set("Authorization", MyToken)
+
+		err := client.Do(req, resp)
+		
+		// 404 = URL Boşta demektir
+		if err == nil && resp.StatusCode() == 404 {
+			fmt.Printf("[!] %s BOŞA DÜŞTÜ! Saldırılıyor...\n", url)
+			claimVanity(url, client)
+			fasthttp.ReleaseRequest(req)
+			fasthttp.ReleaseResponse(resp)
+			return // URL alındığı için bu işçi durur
+		}
+
+		fasthttp.ReleaseRequest(req)
+		fasthttp.ReleaseResponse(resp)
+
+		// Discord banlamasın diye küçük bir bekleme (ms bazında ayarlanabilir)
+		time.Sleep(750 * time.Millisecond) 
 	}
 }
 
 func main() {
 	var wg sync.WaitGroup
-	token := "SENIN_KRITIK_TOKENIN"
 	
-	// Özel fasthttp client (TCP bağlantısını sıcak tutar)
+	// Yüksek performanslı client ayarı
 	client := &fasthttp.Client{
-		Name: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebkit/537.36",
-		MaxConnsPerHost: 1000,
+		MaxConnsPerHost: 2000,
+		ReadTimeout:     2 * time.Second,
+		WriteTimeout:    2 * time.Second,
 	}
 
-	// 1900 ile 1999 arasındaki 100 URL'yi aynı anda (Goroutine) kontrol et
+	fmt.Println("🚀 1900-1999 Arası İzleme Başlatıldı...")
+
+	// 1900-1999 arası her URL için ayrı bir işçi (goroutine) başlat
 	for i := 1900; i <= 1999; i++ {
 		wg.Add(1)
-		url := fmt.Sprintf("%d", i)
-		
-		go func(u string) {
-			defer wg.Done()
-			for {
-				checkVanity(u, token, client)
-				time.Sleep(500 * time.Millisecond) // Ban yememek için akıllı gecikme
-			}
-		}(url)
+		urlStr := fmt.Sprintf("%d", i)
+		go worker(urlStr, client, &wg)
 	}
 
 	wg.Wait()
